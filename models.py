@@ -297,3 +297,168 @@ class ApprovalAction(models.Model):
 
     def __str__(self):
         return f'{self.approver.username} - {self.get_action_display()}'
+
+
+class SealRenewal(models.Model):
+    STATUS_CHOICES = (
+        ('draft', '草稿'),
+        ('approving', '审批中'),
+        ('approved', '已通过'),
+        ('rejected', '已驳回'),
+        ('cancelled', '已取消'),
+    )
+
+    application = models.ForeignKey(SealApplication, on_delete=models.CASCADE, related_name='renewals', verbose_name='原借用申请')
+    applicant = models.ForeignKey(User, on_delete=models.PROTECT, related_name='renewals', verbose_name='申请人')
+    new_expected_return_date = models.DateField('新预计归还日期')
+    renewal_description = models.TextField('续借说明')
+    original_expected_return_date = models.DateField('原预计归还日期')
+    approval_template = models.ForeignKey(ApprovalTemplate, on_delete=models.SET_NULL, null=True, blank=True, related_name='renewals', verbose_name='审批模板')
+    current_node = models.ForeignKey(ApprovalNode, on_delete=models.SET_NULL, null=True, blank=True, related_name='current_renewals', verbose_name='当前审批节点')
+    status = models.CharField('状态', max_length=20, choices=STATUS_CHOICES, default='draft')
+    is_deleted = models.BooleanField('是否删除', default=False)
+    created_at = models.DateTimeField('创建时间', auto_now_add=True)
+    updated_at = models.DateTimeField('更新时间', auto_now=True)
+    submitted_at = models.DateTimeField('提交时间', null=True, blank=True)
+    approved_at = models.DateTimeField('审批通过时间', null=True, blank=True)
+
+    class Meta:
+        verbose_name = '印章续借申请'
+        verbose_name_plural = verbose_name
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.applicant.username} - 续借 - {self.application.seal.name}'
+
+
+class RenewalApprovalRecord(models.Model):
+    STATUS_CHOICES = (
+        ('pending', '待审批'),
+        ('approved', '已通过'),
+        ('rejected', '已驳回'),
+        ('returned', '已退回'),
+        ('transferred', '已转交'),
+        ('timeout', '超时处理'),
+    )
+
+    renewal = models.ForeignKey(SealRenewal, on_delete=models.CASCADE, related_name='approval_records', verbose_name='续借申请')
+    node = models.ForeignKey(ApprovalNode, on_delete=models.PROTECT, related_name='renewal_approval_records', verbose_name='审批节点')
+    approver = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='renewal_approval_records', verbose_name='审批人')
+    transfer_to = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='renewal_transferred_records', verbose_name='转交人')
+    status = models.CharField('状态', max_length=20, choices=STATUS_CHOICES, default='pending')
+    comment = models.TextField('审批意见', blank=True)
+    approvals_count = models.PositiveIntegerField('已审批人数', default=0)
+    required_approvals = models.PositiveIntegerField('需要审批人数', default=1)
+    approved_at = models.DateTimeField('审批时间', null=True, blank=True)
+    created_at = models.DateTimeField('创建时间', auto_now_add=True)
+    updated_at = models.DateTimeField('更新时间', auto_now=True)
+
+    class Meta:
+        verbose_name = '续借审批记录'
+        verbose_name_plural = verbose_name
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.renewal} - {self.node.name} - {self.get_status_display()}'
+
+
+class RenewalApprovalAction(models.Model):
+    ACTION_CHOICES = (
+        ('approved', '通过'),
+        ('rejected', '驳回'),
+        ('returned', '退回'),
+        ('transferred', '转交'),
+    )
+
+    record = models.ForeignKey(RenewalApprovalRecord, on_delete=models.CASCADE, related_name='actions', verbose_name='审批记录')
+    approver = models.ForeignKey(User, on_delete=models.PROTECT, related_name='renewal_approval_actions', verbose_name='审批人')
+    action = models.CharField('操作', max_length=20, choices=ACTION_CHOICES)
+    transfer_to = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='renewal_transfer_actions', verbose_name='转交人')
+    comment = models.TextField('审批意见', blank=True)
+    created_at = models.DateTimeField('创建时间', auto_now_add=True)
+
+    class Meta:
+        verbose_name = '续借审批操作'
+        verbose_name_plural = verbose_name
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.approver.username} - {self.get_action_display()}'
+
+
+class InventoryTask(models.Model):
+    SCOPE_TYPE_CHOICES = (
+        ('all', '全部印章'),
+        ('department', '按部门'),
+        ('seal_type', '按印章类型'),
+        ('specific', '指定印章'),
+    )
+    STATUS_CHOICES = (
+        ('draft', '草稿'),
+        ('pending', '待开始'),
+        ('in_progress', '进行中'),
+        ('completed', '已完成'),
+        ('cancelled', '已取消'),
+    )
+
+    name = models.CharField('盘点名称', max_length=200)
+    scope_type = models.CharField('盘点范围类型', max_length=20, choices=SCOPE_TYPE_CHOICES, default='all')
+    departments = models.ManyToManyField(Department, blank=True, related_name='inventory_tasks', verbose_name='盘点部门')
+    seal_types = models.ManyToManyField('seals.SealType', blank=True, related_name='inventory_tasks', verbose_name='盘点印章类型')
+    specific_seals = models.ManyToManyField(Seal, blank=True, related_name='specific_inventory_tasks', verbose_name='指定盘点印章')
+    creator = models.ForeignKey(User, on_delete=models.PROTECT, related_name='created_inventory_tasks', verbose_name='创建人')
+    responsible_person = models.ForeignKey(User, on_delete=models.PROTECT, related_name='responsible_inventory_tasks', verbose_name='负责人')
+    start_time = models.DateTimeField('开始时间')
+    end_time = models.DateTimeField('截止时间')
+    remark = models.TextField('备注', blank=True)
+    status = models.CharField('状态', max_length=20, choices=STATUS_CHOICES, default='draft')
+    is_deleted = models.BooleanField('是否删除', default=False)
+    created_at = models.DateTimeField('创建时间', auto_now_add=True)
+    updated_at = models.DateTimeField('更新时间', auto_now=True)
+    started_at = models.DateTimeField('实际开始时间', null=True, blank=True)
+    completed_at = models.DateTimeField('实际完成时间', null=True, blank=True)
+
+    class Meta:
+        verbose_name = '盘点任务'
+        verbose_name_plural = verbose_name
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return self.name
+
+
+class InventoryItem(models.Model):
+    STATUS_CHOICES = (
+        ('pending', '待盘点'),
+        ('normal', '正常'),
+        ('missing', '缺失'),
+        ('damaged', '损坏'),
+        ('info_mismatch', '信息不符'),
+        ('location_abnormal', '位置异常'),
+    )
+
+    task = models.ForeignKey(InventoryTask, on_delete=models.CASCADE, related_name='items', verbose_name='盘点任务')
+    seal = models.ForeignKey(Seal, on_delete=models.PROTECT, related_name='inventory_items', verbose_name='印章')
+    original_status = models.CharField('原状态', max_length=20, blank=True)
+    status = models.CharField('盘点状态', max_length=20, choices=STATUS_CHOICES, default='pending')
+    description = models.TextField('盘点说明', blank=True)
+    checked_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='checked_inventory_items', verbose_name='盘点人')
+    checked_at = models.DateTimeField('盘点时间', null=True, blank=True)
+    is_abnormal = models.BooleanField('是否异常', default=False)
+    abnormal_confirmed = models.BooleanField('异常已确认', default=False)
+    confirmed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='confirmed_inventory_items', verbose_name='异常确认人')
+    confirmed_at = models.DateTimeField('异常确认时间', null=True, blank=True)
+    confirm_remark = models.TextField('异常确认备注', blank=True)
+    original_department = models.ForeignKey(Department, on_delete=models.SET_NULL, null=True, blank=True, related_name='inventory_items_dept', verbose_name='原所属部门')
+    original_keeper = models.ForeignKey('seals.Keeper', on_delete=models.SET_NULL, null=True, blank=True, related_name='inventory_items_keeper', verbose_name='原保管人')
+    created_at = models.DateTimeField('创建时间', auto_now_add=True)
+    updated_at = models.DateTimeField('更新时间', auto_now=True)
+
+    class Meta:
+        verbose_name = '盘点明细'
+        verbose_name_plural = verbose_name
+        ordering = ['task', 'id']
+        unique_together = [('task', 'seal')]
+
+    def __str__(self):
+        return f'{self.task.name} - {self.seal.name}'
